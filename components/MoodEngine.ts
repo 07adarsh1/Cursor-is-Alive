@@ -4,10 +4,12 @@ export type Mood = 'calm' | 'playful' | 'annoyed' | 'tired' | 'angry' | 'possess
 
 interface MoodState {
     currentMood: Mood;
-    horrified: boolean; // horror mode override
-    aggressionScore: number;
-    speedScore: number;
+    horrified: boolean;
+    aggressionScore: number; // 0 to 100
+    speedScore: number; // 0 to 100
     dialogue: string | null;
+    intensity: number; // 0 to 1 (normalized intensity of current mood)
+    emotionalState: number; // -100 (hostile) to 100 (happy/calm)
 }
 
 export const useMoodEngine = () => {
@@ -16,11 +18,17 @@ export const useMoodEngine = () => {
         horrified: false,
         aggressionScore: 0,
         speedScore: 0,
+        intensity: 0,
+        emotionalState: 100,
         dialogue: null,
     });
 
-    const generateDialogue = (mood: Mood, speed: number, clicks: number, idle: number) => {
-        // Generate AI-like procedural strings based on subtle states
+    const lastInteraction = useRef(Date.now());
+    const mousePos = useRef({ x: 0, y: 0, time: Date.now() });
+    const clickCount = useRef(0);
+    const clickResetTimer = useRef<NodeJS.Timeout | null>(null);
+
+    const generateDialogue = (mood: Mood, intensity: number) => {
         const dict = {
             calm: ["Your pace is soothing.", "We are in sync.", "Observing your trajectory.", "Harmony."],
             playful: ["Catch me if you can.", "Interesting pattern.", "You are unpredictable today.", "Curious."],
@@ -33,110 +41,104 @@ export const useMoodEngine = () => {
         };
 
         const lines = dict[mood] || [];
-        let text = lines[Math.floor(Math.random() * lines.length)];
-
-        // Add variations based on exact hidden states to feel highly responsive/AI generated
-        if (speed > 4000) text += ` Speed: ${Math.floor(speed)}px/s...`;
-        if (clicks > 3) text += ` Aggression index rising: ${clicks}.`;
-
-        return text;
+        return lines[Math.floor(Math.random() * lines.length)];
     };
 
-    const mousePos = useRef({ x: 0, y: 0, time: Date.now() });
-    const idleTimer = useRef<NodeJS.Timeout | null>(null);
-    const clickCount = useRef(0);
-    const clickTimer = useRef<NodeJS.Timeout | null>(null);
-    const horrorTimer = useRef<NodeJS.Timeout | null>(null);
-    const lastState = useRef(moodState);
-
     useEffect(() => {
-        lastState.current = moodState;
-    }, [moodState]);
+        const interval = setInterval(() => {
+            const now = Date.now();
+            const timeSinceInteraction = now - lastInteraction.current;
 
-    useEffect(() => {
-        // Horror mode triggers after 60s
-        horrorTimer.current = setTimeout(() => {
-            setMoodState((prev) => ({ ...prev, horrified: true, currentMood: 'horror' }));
-        }, 60000);
+            setMoodState(prev => {
+                let nextAggression = Math.max(0, prev.aggressionScore - 1);
+                let nextSpeed = Math.max(0, prev.speedScore - 2);
+                let nextEmotionalState = prev.emotionalState;
+
+                // Decay emotional state towards neutral (0) if no interaction, 
+                // or towards calm (100) if peaceful
+                if (timeSinceInteraction > 5000) {
+                    nextEmotionalState = nextEmotionalState + (nextEmotionalState < 50 ? 0.5 : -0.5);
+                }
+
+                // Determine Mood based on scores
+                let nextMood: Mood = 'calm';
+                let nextIntensity = 0;
+
+                if (prev.horrified) {
+                    nextMood = 'horror';
+                    nextIntensity = 1;
+                } else if (nextAggression > 70) {
+                    nextMood = 'angry';
+                    nextIntensity = (nextAggression - 70) / 30;
+                    nextEmotionalState = Math.max(-100, nextEmotionalState - 2);
+                } else if (nextSpeed > 70) {
+                    nextMood = 'annoyed';
+                    nextIntensity = (nextSpeed - 70) / 30;
+                    nextEmotionalState = Math.max(-100, nextEmotionalState - 1);
+                } else if (timeSinceInteraction > 15000) {
+                    nextMood = 'tired';
+                    nextIntensity = Math.min(1, (timeSinceInteraction - 15000) / 30000);
+                } else if (nextAggression > 30 || nextSpeed > 30) {
+                    nextMood = 'playful';
+                    nextIntensity = Math.max(nextAggression, nextSpeed) / 70;
+                }
+
+                return {
+                    ...prev,
+                    aggressionScore: nextAggression,
+                    speedScore: nextSpeed,
+                    emotionalState: nextEmotionalState,
+                    currentMood: nextMood,
+                    intensity: nextIntensity
+                };
+            });
+        }, 100);
 
         const handleMouseMove = (e: MouseEvent) => {
-            if (lastState.current.horrified) return;
-
+            lastInteraction.current = Date.now();
             const now = Date.now();
             const dx = e.clientX - mousePos.current.x;
             const dy = e.clientY - mousePos.current.y;
             const dt = Math.max(now - mousePos.current.time, 1);
             const speed = (Math.sqrt(dx * dx + dy * dy) / dt) * 1000;
 
-            // Update speed score
-            setMoodState((prev) => ({
+            setMoodState(prev => ({
                 ...prev,
-                speedScore: Math.min(100, prev.speedScore + (speed > 1500 ? 5 : -0.1)),
+                speedScore: Math.min(100, prev.speedScore + (speed > 3000 ? 5 : -1)),
+                emotionalState: Math.max(-100, prev.emotionalState + (speed > 5000 ? -2 : 0.5))
             }));
-
-            // Reset idle timer
-            if (idleTimer.current) clearTimeout(idleTimer.current);
-            idleTimer.current = setTimeout(() => {
-                if (!lastState.current.horrified) {
-                    setMoodState((prev) => ({ ...prev, currentMood: 'tired' }));
-                }
-            }, 10000); // 10s idle -> tired
-
-            // Change mood based on speed
-            if (speed > 5000) {
-                setMoodState((prev) => ({ ...prev, currentMood: 'annoyed', dialogue: generateDialogue('annoyed', speed, clickCount.current, 0) }));
-            } else if (lastState.current.currentMood === 'tired') {
-                // wake up
-                setMoodState((prev) => ({ ...prev, currentMood: 'calm', dialogue: generateDialogue('calm', speed, clickCount.current, 0) }));
-            } else if (lastState.current.currentMood === 'annoyed' && speed < 1000) {
-                // cool down immediately
-            }
 
             mousePos.current = { x: e.clientX, y: e.clientY, time: now };
         };
 
         const handleClick = () => {
-            if (lastState.current.horrified) return;
-
+            lastInteraction.current = Date.now();
             clickCount.current++;
 
-            // Update aggression
-            setMoodState((prev) => ({ ...prev, aggressionScore: Math.min(100, prev.aggressionScore + 10) }));
+            setMoodState(prev => ({
+                ...prev,
+                aggressionScore: Math.min(100, prev.aggressionScore + 15),
+                emotionalState: Math.max(-100, prev.emotionalState - 5)
+            }));
 
-            if (!clickTimer.current) {
-                clickTimer.current = setTimeout(() => {
-                    if (clickCount.current >= 4) {
-                        setMoodState((prev) => ({ ...prev, currentMood: 'angry', dialogue: generateDialogue('angry', 0, clickCount.current, 0) }));
-                        setTimeout(() => {
-                            setMoodState((prev) => ({ ...prev, currentMood: 'calm' }));
-                        }, 3000);
-                    } else if (clickCount.current >= 2) {
-                        setMoodState((prev) => ({ ...prev, currentMood: 'playful', dialogue: generateDialogue('playful', 0, clickCount.current, 0) }));
-                        setTimeout(() => {
-                            setMoodState((prev) => ({ ...prev, currentMood: 'calm' }));
-                        }, 2000);
-                    }
-                    clickCount.current = 0;
-                    clickTimer.current = null;
-                }, 1000);
-            }
+            if (clickResetTimer.current) clearTimeout(clickResetTimer.current);
+            clickResetTimer.current = setTimeout(() => {
+                clickCount.current = 0;
+            }, 1000);
         };
 
         window.addEventListener('mousemove', handleMouseMove);
         window.addEventListener('click', handleClick);
 
-        idleTimer.current = setTimeout(() => {
-            if (!lastState.current.horrified) {
-                setMoodState((prev) => ({ ...prev, currentMood: 'tired' }));
-            }
-        }, 10000);
+        const horrorTimer = setTimeout(() => {
+            setMoodState(prev => ({ ...prev, horrified: true }));
+        }, 60000);
 
         return () => {
+            clearInterval(interval);
+            clearTimeout(horrorTimer);
             window.removeEventListener('mousemove', handleMouseMove);
             window.removeEventListener('click', handleClick);
-            if (idleTimer.current) clearTimeout(idleTimer.current);
-            if (horrorTimer.current) clearTimeout(horrorTimer.current);
-            if (clickTimer.current) clearTimeout(clickTimer.current);
         };
     }, []);
 
